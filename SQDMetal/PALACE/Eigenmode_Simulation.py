@@ -694,8 +694,8 @@ class PALACE_Eigenmode_Simulation(PALACE_Model_Base_RF):
         #TODO: Strongly consider refactoring these keys/values...
         return {'f_modes_GHz': freq_df, 'f_norms_GHz': freq_renorm_df, 'EPR': ratios_df, 'Chi': chi_anharm_df, 'Lamb': lamb_shift_df, 'Detuning': delta_df}
     
-    def plot_fields_with_data(self, save=True, skip_postprocessing=False):
-        return PALACE_Eigenmode_Simulation.plot_fields_with_data_from_files(self._output_data_dir, save=save, skip_postprocessing=skip_postprocessing)
+    def plot_fields_with_data(self, save=True, skip_postprocessing=False, config_json_path=None):
+        return PALACE_Eigenmode_Simulation.plot_fields_with_data_from_files(self._output_data_dir, save=save, skip_postprocessing=skip_postprocessing, config_json_path=config_json_path)
 
     @staticmethod
     def plot_fields_with_data_from_files(directory, save=True, skip_postprocessing=False, config_json_path=None):
@@ -762,7 +762,7 @@ class PALACE_Eigenmode_Simulation(PALACE_Model_Base_RF):
             if skip_postprocessing:
                 q_val = mode_dict['loaded_Q'][eig_num]
                 q_str = f"{q_val:.0f}" if isinstance(q_val, (int, float, np.floating)) else str(q_val)
-                lines = [f"$f$ = {f_ghz:.3f} GHz    $Q_L$ = {q_str}"]
+                lines = [f"$f$ = {f_ghz:.3f} GHz    $Q_L$ = {q_str}\n$\kappa$ = {mode_dict['kappa'][eig_num] * 1e3:.3f} MHz"]
             else:
                 p = participations[eig_num]
                 lines = [

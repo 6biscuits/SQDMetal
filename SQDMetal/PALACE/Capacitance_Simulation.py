@@ -17,6 +17,7 @@ import geopandas as gpd
 from SQDMetal.PALACE.Utilities.GMSH_Geometry_Builder import GMSH_Geometry_Builder
 from SQDMetal.PALACE.Utilities.GMSH_Mesh_Builder import GMSH_Mesh_Builder
 from SQDMetal.PALACE.PVDVTU_Viewer import PVDVTU_Viewer
+from SQDMetal.Utilities.QubitDesigner import ResonatorHalfWave, ResonatorQuarterWave
 
 class PALACE_Capacitance_Simulation(PALACE_Model_Base):
     _supports_wirebonds = True
@@ -398,7 +399,7 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
         )
 
     @staticmethod
-    def calc_params_floating_Transmon_from_files(directory:str, qubit_freq=None, res=None, capacitance_matrix=None, conductor_indices=None, print_all_capacitances=False, C_J=0, Z0_feedline=50, kappa=None):
+    def calc_params_floating_Transmon_from_files(directory:str, qubit_freq=None, res=None, capacitance_matrix=None, conductor_indices=None, print_all_capacitances=False, C_J=0, Z0_feedline=50, kappa=None, res_target=None):
         '''Static method to calculate key circuit parameters (chi, kappa, g, etc.) for a floating 
         Transmon qubit using the simulated capacitance matrix.
 
@@ -467,6 +468,8 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
                 Resonator linewidth kappa/2π in hertz (Hz): the given ``kappa``, else estimated from the feedline coupling
             *   ``'kappa_MHz'`` (`float`):
                 The same in megahertz (MHz)
+            *   ``'Q_c'`` (`float`):
+                Resonator external (coupling) quality factor f_r / (kappa/2π), from the linewidth above (None if there is none)
             *   ``'T1,p_ms'``" (`float`):
                 Purcell-limited T1 in milliseconds (ms), Delta^2 / (2π kappa g^2)
 
@@ -574,7 +577,12 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
         # Calculate qubit parameters (if possible)
         if (res is not None) and (num_conductors >= 4) and (qubit_freq is not None):
             # Use qubit calculator for chi, g, Delta etc.
-            params = FloatingTransmonDesigner(res).optimise(
+            if res_target is not None:
+                assert isinstance(res_target, (ResonatorHalfWave, ResonatorQuarterWave))
+                res_calc = res_target
+            else:
+                res_calc = res
+            params = FloatingTransmonDesigner(res_calc).optimise(
                 {
                     "fQubit": qubit_freq,
                     "C_q1": C1_ground,
@@ -592,8 +600,8 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
             chi_MHz = -params['chi_Hz'] * 1e-6
             Delta_GHz = params['Delta_Hz'] * 1e-9
             anh_MHz = params['anh_Hz'] * 1e-6
-            f_r_Hz = res.get_res_frequency() # Hz
-            Cres, Lres = res.get_res_capacitance(), res.get_res_inductance()
+            f_r_Hz = res_calc.get_res_frequency() # Hz
+            Cres, Lres = res_calc.get_res_capacitance(), res_calc.get_res_inductance()
             # Calculate kappa (linewidth kappa/2pi in Hz): given, else from the feedline coupling (if there is a feedline)
             if num_conductors >= 5:
                 C_r = C_rg + C_rp1 + C_rp2 # res capacitance (except feedline)
@@ -608,9 +616,11 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
             # Purcell decay: rate gamma = kappa (g/Delta)^2 with kappa the angular linewidth, 2 pi x kappa_Hz
             if kappa_Hz:
                 kappa_MHz = kappa_Hz * 1e-6
+                Q_c = f_r_Hz / kappa_Hz     # external (coupling) Q from the linewidth: Q_c = f_r / (kappa/2pi)
                 T1p_ms = ((Delta_GHz * 1e9)**2 / (2 * np.pi * kappa_Hz * (g_MHz*1e6)**2)) * 1e3
             else:
                 kappa_MHz = None
+                Q_c = None
                 T1p_ms = None
         else:
             print("Could not calculate g, chi, kappa, or Purcell decay rate as there is no readout resonator present, or no defined qubit frequency.")
@@ -622,6 +632,7 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
             Lres = 0
             kappa_Hz = kappa
             kappa_MHz = 0
+            Q_c = None
             T1p_ms = 0
         
         # Calculate junction parameters for target frequency (if applicable)
@@ -649,7 +660,9 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
         if (res is not None) and num_conductors >= 4:
             print("Readout Resonator")
             print("-------------------")
-            print(f"{'f_res':<16s} = {f_r_Hz * 1e-9:>10.3f} GHz")
+            print(f"{'f_res (build)':<16s} = {res.get_res_frequency() * 1e-9:>10.3f} GHz")
+            if res_target is not None:
+                print(f"{'f_res (target)':<16s} = {res_target.get_res_frequency() * 1e-9:>10.3f} GHz")
             print(f"{'L_res':<16s} = {Lres * 1e12:>10.3f} pH")
             print(f"{'C_res':<16s} = {Cres * 1e15:>10.3f} fF")
             if num_conductors >= 5:
@@ -666,8 +679,9 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
         print(f"{'chi':<16s} = {chi_MHz if isinstance(chi_MHz, str) else f'{chi_MHz:>10.3f}'} MHz")
         print(f"{'Delta':<16s} = {Delta_GHz if isinstance(Delta_GHz, str) else f'{Delta_GHz:>10.3f}'} GHz")
         print(f"{'Anharmonicity':<16s} = {anh_MHz if isinstance(anh_MHz, str) else f'{anh_MHz:>10.3f}'} MHz")
-        if kappa_MHz  not in (None, 'N/A', 0):
-            print(f"{'kappa/2pi':<16s} = {kappa_Hz:>10.4g} Hz" + ("  (given)" if kappa is not None else "  (feedline coupling)"))
+        if kappa_MHz not in (None, 'N/A', 0):
+            print(f"{'kappa/2pi':<16s} = {kappa_MHz:>10.4g} MHz" + ("  (given)" if kappa is not None else "  (feedline coupling)"))
+            print(f"{'Q_c':<16s} = {Q_c:>10.4g}")
             print(f"{'T_1,P':<16s} = {T1p_ms:>10.3f} ms")
         print()
 
@@ -690,7 +704,10 @@ class PALACE_Capacitance_Simulation(PALACE_Model_Base):
             "f_q_GHz": qubit_freq * 1e-9,
             "kappa_Hz": kappa_Hz,
             "kappa_MHz": kappa_MHz,
+            "Q_c": Q_c,
             "T1,p_ms": T1p_ms,
+            "f_res_GHz_built": res.get_res_frequency() * 1e-9 if res is not None else "N/A",
+            "f_res_GHz_target": res_target.get_res_frequency() * 1e-9 if res_target is not None else "N/A",
 
             # Individual capacitances and inductances
             "C1_ground_fF": C1_ground * 1e15,

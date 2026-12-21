@@ -224,6 +224,15 @@ class PVD_Shadows:
                 if cur_int.area > cur_area:
                     cur_area = cur_int.area
                     cur_max_int = cur_int
+        if cur_max_int is None:
+            layer_id = int(self.design.components[qObj_name].options.layer)
+            if layer_id not in self.evap_profiles:
+                raise ValueError(f"'{qObj_name}' is on layer {layer_id}, which has no evaporation profile: set "
+                                 f"design.chips['{self._chip_name}'].evaporations.layer{layer_id} (it has: "
+                                 f"{sorted(self.evap_profiles) or 'none'}) and make a new PVD_Shadows. The mask on its "
+                                 f"own encloses no area.")
+            raise ValueError(f"The evaporated shadows of '{qObj_name}' (layer {layer_id}) enclose no area: check the "
+                             f"evaporation angles (angle_phi should run along the junction) and the resist profile.")
         return np.array(cur_max_int.exterior.coords[:]), cur_max_int
 
     def get_all_shadows(self, cur_poly, layer_id, mode='merge', **kwargs):

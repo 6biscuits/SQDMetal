@@ -54,6 +54,7 @@ class MakeGDS:
         self.export_type = export_type
         self.export_layers = export_layers
         self.print_statements = print_statements
+        self._perforations = []  # holes applied by perforate_layer, re-applied whenever the layers are rebuilt
         self._refresh(full_refresh=True)
 
     def _shapely_to_gds(self, metals, layer):
@@ -90,6 +91,8 @@ class MakeGDS:
         """
         # Preserve any existing user-defined layers
         existing_user_layers = dict(getattr(self, "_layer_metals", {}))
+        for perf in getattr(self, "_perforations", []):
+            existing_user_layers.pop(perf["hole_layer"], None)
 
         # Validate export_type and export_layers before rebuilding
         assert self.export_type in ["all", "negative", "positive"], "Export type must be: \"all\", \"negative\", or \"positive\""
@@ -170,7 +173,13 @@ class MakeGDS:
             for layer, polys in existing_user_layers.items():
                 if layer not in self._layer_metals:
                     self._layer_metals[layer] = polys
-                    self.cell.add(*polys)
+                    if isinstance(polys, gdstk.Reference):
+                        # e.g. a kept perforation stencil: its cell must live in the rebuilt library
+                        if polys.cell not in self.lib.cells:
+                            self.lib.add(polys.cell)
+                        self.cell.add(polys)
+                    else:
+                        self.cell.add(*polys)
 
         # fuse layers for a single-layer design (GND, metal)
         if (len(all_layers) == 2) and (self.export_type in ["positive", "negative"]):
@@ -192,6 +201,15 @@ class MakeGDS:
             self.cell.flatten()
         elif (len(all_layers) > 2) and (self.export_type in ["positive", "negative"]):
             "Positive or negative export for multi-layer designs is not supported."
+
+        # Re-apply perforations, which the rebuild above discarded. The recorded hole positions are reused (rather
+        # than placed again) so the holes are identical in every export type: e.g. in a "positive" export the
+        # metal of layer 1 is merged into layer 0 and would otherwise no longer be avoided.
+        for perf in getattr(self, "_perforations", []):
+            if perf["layer_ind"] not in self._layer_metals:
+                print(f"Warning: perforated layer {perf['layer_ind']} is not present in the '{self.export_type}' export; its holes are not applied.")
+                continue
+            self._apply_holes(**perf)
 
         # layer exports (works best when export_type=="all")
         if self.export_layers is not None and len(self.export_layers) > 0:
@@ -498,6 +516,23 @@ class MakeGDS:
             return None
 
         hole_layer = int(np.max([x for x in self._layer_metals]) + 10)
+        perf = dict(layer_ind=int(layer_ind), centres=centres, hole_size=hole_size, hole_layer=hole_layer,
+                    keep_hole_layer=keep_hole_layer)
+        self._apply_holes(**perf)
+        self._perforations.append(perf)
+        return hole_layer if keep_hole_layer else None
+
+    def _apply_holes(self, layer_ind, centres, hole_size, hole_layer, keep_hole_layer):
+        """
+        Cut square holes of side ``hole_size`` (GDS units) centred on ``centres`` into layer ``layer_ind`` (added to the
+        etched pattern instead in a negative export) and, if ``keep_hole_layer``, keep the holes in ``hole_layer``.
+        """
+        xMin = (self.cx-self.sx/2) * self.unit_conv
+        xMax = (self.cx+self.sx/2) * self.unit_conv
+        yMin = (self.cy-self.sy/2) * self.unit_conv
+        yMax = (self.cy+self.sy/2) * self.unit_conv
+        chip_rect = gdstk.rectangle((xMin, yMin), (xMax, yMax))
+        negative_pattern = (self.export_type == "negative" and layer_ind == 0)
 
         # one seed hole, placed at the first valid centre and repeated at the others
         # (gdstk counts the reference's own position as the first copy, so offsets are relative to it)
@@ -530,10 +565,9 @@ class MakeGDS:
 
         if not keep_hole_layer:
             self.lib.remove(temp_cell)
-            return None
         else:
+            self.cell.add(ref)
             self._layer_metals[hole_layer] = ref
-        return hole_layer
 
     def export(self, file_name:str, export_type=None, export_layers=None):
         """
@@ -554,7 +588,9 @@ class MakeGDS:
             Layers to export given as a list of integers or single integer (WIP). Default is None and thus, the
             value given in the initialiser is used.
         """
-        if export_type is not None:
+        # Only rebuild when the export type actually changes: a rebuild regenerates the standard layers from the
+        # design, which would discard edits made to them since (e.g. perforate_layer, add_text).
+        if export_type is not None and export_type != self.export_type:
             self.export_type = export_type
             self.export_layers = None
             # remove any user layers

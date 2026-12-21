@@ -247,6 +247,39 @@ class TestGDS(_OutputDirTest):
     def _to_shapely(polys):
         return shapely.union_all([shapely.Polygon(p.points).buffer(0) for p in polys])
 
+    def test_perforate_kept_holes_survive_export(self):
+        # exporting with export_type="all" (same or changed type) must neither crash on the kept hole layer
+        # (stored as a gdstk.Reference) nor discard the perforation of layer 0
+        for start_type in ["all", "negative"]:
+            with self.subTest(start_type=start_type):
+                gds_out = self.make_gds(export_type=start_type)
+                hole_layer = gds_out.perforate_layer(0, x_space=100e-6, y_space=100e-6, hole_size=5e-6,
+                                                     keep_hole_layer=True)
+                n_holes = len(self._hole_polygons(gds_out, hole_layer))
+                self.assertGreater(n_holes, 0)
+                cell = self.export(gds_out, f"from_{start_type}.gds", export_type="all")
+                self.assertEqual(len(cell.get_polygons(layer=hole_layer, datatype=0)), n_holes)
+                if start_type == "all":
+                    self.assertAlmostEqual(layer_area(cell, 0),
+                                           sum(p.area() for p in gds_out.cell.polygons if p.layer == 0), delta=1.0)
+
+    def test_perforate_survives_export_type_change(self):
+        # perforate in the default "all" layout, then export as positive/negative: the same holes must be cut
+        # into the exported layer 0 (removed from the metal, or added to the etched pattern)
+        hole = 5.0  # um
+        for export_type in ["positive", "negative"]:
+            with self.subTest(export_type=export_type):
+                plain = self.export(self.make_gds(), f"plain_{export_type}.gds", export_type=export_type)
+                gds_out = self.make_gds()
+                hole_layer = gds_out.perforate_layer(0, x_space=100e-6, y_space=100e-6, hole_size=hole * 1e-6,
+                                                     keep_hole_layer=True)
+                n_holes = len(self._hole_polygons(gds_out, hole_layer))
+                cell = self.export(gds_out, f"perforated_{export_type}.gds", export_type=export_type)
+                self.assertEqual(len(cell.get_polygons(layer=hole_layer, datatype=0)), n_holes)
+                change = layer_area(cell, 0) - layer_area(plain, 0)
+                expected = n_holes * hole**2 * (-1 if export_type == "positive" else 1)
+                self.assertAlmostEqual(change, expected, delta=1.0)
+
     def test_perforate_respects_clearance(self):
         clearance_um = 10
         gds_out = self.make_gds(export_type="all")

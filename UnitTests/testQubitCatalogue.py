@@ -110,6 +110,39 @@ class TestQubitCatalogueImport(unittest.TestCase):
         out = self.cat.geometry_for(target, "pad_gap", use_current=False, fixed={"cell.builder": "chip"})
         self.assertTrue(20 < float(out.pad_gap[:-2]) < 40)
 
+    def test_params_and_set_results(self):
+        key = self.add()
+        p = self.cat.params(key)
+        self.assertAlmostEqual(p["E_C_GHz"], expected_ec(self.caps), places=9)
+        self.assertNotIn("g_MHz", p)
+        p = self.cat.params(key, f_q_GHz=3.0, f_r_GHz=5.5)
+        self.assertGreater(p["g_MHz"], 0)
+        self.cat.set_results(key, dict(design="Qx", L_J_nH=20.5))
+        self.cat.set_results(key, dict(jj_width_um=0.2))
+        row = self.cat.collect().set_index("key").loc[key]
+        self.assertEqual(row["result.design"], "Qx")
+        self.assertEqual(row["result.jj_width_um"], 0.2)
+        self.assertEqual(row["result.g_MHz"], 70.0)          # earlier results are kept
+        with self.assertRaises(ValueError):
+            (self.cat._folder(key) / "outputFiles" / "terminal-C.csv").unlink()
+            self.cat.params(key)
+
+    def test_archive_and_restore(self):
+        key = self.add()
+        dst = self.cat.archive(key)
+        self.assertTrue((dst / "variant.json").exists())
+        self.assertNotIn(key, self.cat.keys())
+        self.assertEqual(self.cat.archived_keys(), [key])
+        self.assertTrue(self.cat.collect().empty)
+        with self.assertRaises(ValueError):
+            self.cat.archive(key)
+        self.cat.restore(key)
+        self.assertIn(key, self.cat.keys())
+        self.assertEqual(self.cat.archived_keys(), [])
+        self.assertEqual(self.cat.status(key), "done")
+        with self.assertRaises(ValueError):
+            self.cat.restore(key)
+
     def test_missing_results_raise(self):
         with self.assertRaises(FileNotFoundError):
             self.cat.add_simulation(self.tmp / "nothing", Dict(), self.idx, cell=dict(builder="chip"))

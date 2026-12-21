@@ -437,6 +437,68 @@ class QubitCatalogue:
             out.update(C1_feed_fF=c("pad1", "feed") * 1e15, C2_feed_fF=c("pad2", "feed") * 1e15)
         return out
 
+    def params(self, key, f_q_GHz=None, f_r_GHz=None, C_J_fF=0.0):
+        """Parameters of one simulated variant: E_C and the capacitances (as in collect()), plus, if the
+        cell has a readout conductor and f_q_GHz / f_r_GHz are given, the qubit-resonator coupling g to a
+        half-wave resonator at f_r_GHz (calc_params_floating_Transmon_from_files: the readout stub stands in
+        for the resonator's coupling end, its C_r and L_r are those of the ideal half-wave resonator)."""
+        import contextlib
+        import io
+        if self.status(key) != "done":
+            raise ValueError(f"Variant {key} has no simulation results (status '{self.status(key)}').")
+        record = self._record(key)
+        idx = record["conductor_indices"]
+        out_dir = self._folder(key) / "outputFiles"
+        out = self.ec_from_matrix(out_dir / "terminal-C.csv", idx, C_J_fF)
+        if f_q_GHz is not None and f_r_GHz is not None and "res" in idx:
+            from SQDMetal.PALACE.Capacitance_Simulation import PALACE_Capacitance_Simulation
+            from SQDMetal.Utilities.QubitDesigner import ResonatorHalfWave
+            with contextlib.redirect_stdout(io.StringIO()):
+                p = PALACE_Capacitance_Simulation.calc_params_floating_Transmon_from_files(
+                    str(out_dir), qubit_freq=f_q_GHz * 1e9, res=ResonatorHalfWave(f_r_GHz * 1e9),
+                    conductor_indices=idx, C_J=C_J_fF * 1e-15)
+            out.update(g_MHz=abs(float(p["g_MHz"])), f_q_GHz=f_q_GHz, f_r_GHz=f_r_GHz)
+        return out
+
+    def set_results(self, key, results):
+        """Attaches results (e.g. a finished design's name, targets, g, L_J, junction size) to a variant;
+        they appear as result.* columns after collect(). Values are merged into what the variant already
+        holds. Returns the updated record."""
+        path = self._folder(key) / "variant.json"
+        record = self._record(key)
+        record["results"] = dict(record.get("results", {}), **_plain(dict(results or {})))
+        with open(path, "w") as f:
+            json.dump(record, f, indent=2)
+        return record
+
+    def archive(self, key):
+        """Moves an entry out of the catalogue (sims/cell_<key> -> archive/cell_<key>), e.g. a failed or
+        interrupted simulation. Nothing is deleted: restore(key) moves it back. Returns the new folder."""
+        src = self._folder(key)
+        if not src.exists():
+            raise ValueError(f"No catalogue entry {key}.")
+        dst = self.dir / "archive" / src.name
+        if dst.exists():
+            raise ValueError(f"{dst} already exists; restore or remove it first.")
+        dst.parent.mkdir(exist_ok=True)
+        shutil.move(str(src), str(dst))
+        self._sims.pop(key, None)
+        return dst
+
+    def restore(self, key):
+        """Moves an archived entry back into the catalogue. Returns its folder."""
+        src, dst = self.dir / "archive" / f"cell_{key}", self._folder(key)
+        if not src.exists():
+            raise ValueError(f"No archived entry {key}.")
+        if dst.exists():
+            raise ValueError(f"Entry {key} is already in the catalogue.")
+        shutil.move(str(src), str(dst))
+        return dst
+
+    def archived_keys(self):
+        arc = self.dir / "archive"
+        return sorted(p.name[len("cell_"):] for p in arc.glob("cell_*")) if arc.exists() else []
+
     @property
     def table(self):
         """The last collected catalogue (catalogue.csv)."""

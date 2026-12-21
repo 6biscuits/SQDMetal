@@ -45,5 +45,25 @@ class TestParseValueLength(unittest.TestCase):
             QUtilities.parse_value_length('m')
 
 
+class TestPlotHighlightComponent(unittest.TestCase):
+    def test_leaves_pin_normals_unchanged(self):
+        # It scaled each pin's normal in place to the arrow length, so a junction stretched from a plotted qubit's
+        # pin came out shorter than dist_extend.
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        import numpy as np
+        import qiskit_metal as metal
+        from SQDMetal.Comps.Qubits import TransmonTaperedInsets
+        design = metal.designs.DesignPlanar()
+        TransmonTaperedInsets(design, 'Q1')
+        pins = design.components['Q1'].pins
+        before = {name: np.array(pin['normal']) for name, pin in pins.items()}
+        QUtilities.plot_highlight_component('Q1', design)
+        plt.close('all')
+        for name, pin in pins.items():
+            np.testing.assert_allclose(pin['normal'], before[name], err_msg=name)
+
+
 if __name__ == '__main__':
     unittest.main()

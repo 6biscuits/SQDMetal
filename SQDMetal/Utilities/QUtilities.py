@@ -991,7 +991,9 @@ class QUtilities:
         for cur_pin in design.components[component_name].pins:
             vec_pt = design.components[component_name].pins[cur_pin]['middle']
             vec_norm = design.components[component_name].pins[cur_pin]['normal']
-            vec_norm *= vec_len/np.linalg.norm(vec_norm)
+            # a scaled copy: scaling in place (*=) rescaled the pin's own normal, so components later built from
+            # the pin (e.g. JunctionDolanPinStretch's dist_extend) came out the wrong length
+            vec_norm = vec_norm * (vec_len/np.linalg.norm(vec_norm))
             ax.arrow(*vec_pt, *vec_norm, width=arrow_width, color='red')
             vec_text = vec_pt+vec_norm/2
             txt = ax.text(*vec_text, cur_pin, horizontalalignment='center', verticalalignment='center', color='red')

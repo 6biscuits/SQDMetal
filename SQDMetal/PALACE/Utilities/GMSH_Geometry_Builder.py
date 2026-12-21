@@ -613,60 +613,48 @@ class GMSH_Geometry_Builder:
         #poly3 is another metallic piece. Same with the gaps. The list `areas` is a list of lists; e.g. [['metal0i', 'metal1ii'], [metal2i]] implies that the first area comprises of the pieces given
         #by those IDs...
         final_new_area = []
-        final_areas = areas
-        final_metals = []
-        for cur_metal in metals:
-            new_metal = {}
-            for cur_piece in cur_metal:
-                intersecting_piece = shapely.intersection(cur_metal[cur_piece], new_area)
-                left_over_piece = shapely.difference(cur_metal[cur_piece], new_area)
-                left_over = False
-                if left_over_piece.area > 1e-15:
-                    #An edge-case where the intersection splits the polygon into multiple separated pieces...
-                    left_over_piece = ShapelyEx.shapely_to_list(left_over_piece)
-                    if len(left_over_piece) == 1:
-                        new_metal[cur_piece] = left_over_piece[0]
-                    else:
-                        for m in range(len(left_over_piece)):
-                            new_metal[cur_piece+f'_{m}'] = left_over_piece[m]
-                    left_over = True
-                if intersecting_piece.area > 1e-15:
-                    new_name = cur_piece+'i'
-                    new_metal[new_name] = intersecting_piece
-                    final_new_area.append(new_name)
-                    for m in range(len(areas)):
-                        if cur_piece in areas[m]:
-                            if not left_over:
-                                areas[m].pop(cur_piece)
-                            areas[m].append(new_name)
-            final_metals.append(new_metal)
-        #
-        final_gaps = []
-        for cur_gap in dielectric_gaps:
-            new_gap = {}
-            for cur_piece in cur_gap:
-                intersecting_piece = shapely.intersection(cur_gap[cur_piece], new_area)
-                left_over_piece = shapely.difference(cur_gap[cur_piece], new_area)
-                left_over = False
-                if left_over_piece.area > 1e-15:
-                    #An edge-case where the intersection splits the polygon into multiple separated pieces...
-                    left_over_piece = ShapelyEx.shapely_to_list(left_over_piece)
-                    if len(left_over_piece) == 1:
-                        new_gap[cur_piece] = left_over_piece[0]
-                    else:
-                        for m in range(len(left_over_piece)):
-                            new_gap[cur_piece+f'_{m}'] = left_over_piece[m]
-                    left_over = True
-                if intersecting_piece.area > 1e-15:
-                    new_name = cur_piece+'i'
-                    new_gap[new_name] = intersecting_piece
-                    final_new_area.append(new_name)
-                    for m in range(len(areas)):
-                        if cur_piece in areas[m]:
-                            if not left_over:
-                                areas[m].pop(cur_piece)
-                            areas[m].append(new_name)
-            final_gaps.append(new_gap)
+
+        def polygons_of(geom):
+            #Cutting a polygon with an area can leave a MultiPolygon, or a GeometryCollection holding stray lines/points
+            #where edges touch; only the polygons (with area) can be drawn in GMSH. Where the area's edge nearly follows
+            #the polygon's, the cut also leaves zero-width slivers (GMSH cannot draw their edges): drop pieces whose
+            #mean width (2*area/perimeter) is under 0.1nm (coordinates are in mm).
+            polys = []
+            for x in ShapelyEx.shapely_to_list(geom):
+                if isinstance(x, shapely.MultiPolygon):
+                    polys += list(x.geoms)
+                elif isinstance(x, shapely.Polygon):
+                    polys.append(x)
+            return [x for x in polys if x.area > 1e-15 and 2 * x.area / x.length > 1e-7]
+
+        def divide(pieces_list):
+            final_pieces = []
+            for cur_pieces in pieces_list:
+                new_pieces = {}
+                for cur_piece in cur_pieces:
+                    left_over_pieces = polygons_of(shapely.difference(cur_pieces[cur_piece], new_area))
+                    intersecting_pieces = polygons_of(shapely.intersection(cur_pieces[cur_piece], new_area))
+                    sub_names = []
+                    #The cut can split the polygon into multiple separated pieces...
+                    for m, piece in enumerate(left_over_pieces):
+                        name = cur_piece if len(left_over_pieces) == 1 else cur_piece + f'_{m}'
+                        new_pieces[name] = piece
+                        sub_names.append(name)
+                    for m, piece in enumerate(intersecting_pieces):
+                        name = cur_piece + 'i' + ('' if len(intersecting_pieces) == 1 else f'_{m}')
+                        new_pieces[name] = piece
+                        sub_names.append(name)
+                        final_new_area.append(name)
+                    #An earlier area holding this piece now holds all of its sub-pieces
+                    for cur_area in areas:
+                        if cur_piece in cur_area:
+                            cur_area.remove(cur_piece)
+                            cur_area += sub_names
+                final_pieces.append(new_pieces)
+            return final_pieces
+
+        final_metals = divide(metals)
+        final_gaps = divide(dielectric_gaps)
         #
         areas.append(final_new_area)
         return final_metals, final_gaps, areas

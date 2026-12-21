@@ -675,11 +675,14 @@ class TransmonTaperedInsets(BaseQubit):
 
     # Function to create trapezoid
     def create_trapezoid(
-        self, center_x, top_width, base_width, height, y_offset, rfillet, startx, overlap=0.0
+        self, center_x, top_width, base_width, height, y_offset, rfillet, startx, overlap=0.0,
+        overlap_x_range=None,
     ):
         """Filleted trapezoid with its base on y = y_offset and its top at y_offset + height. overlap > 0 adds a
         rectangle of that depth under the base (covering the base and its fillets), so the trapezoid overlaps
-        the pad it is joined to instead of only touching it along a line."""
+        the pad it is joined to instead of only touching it along a line. overlap_x_range = (xmin, xmax) limits
+        that rectangle to where the pad's edge is straight; past it the pad curves away and the rectangle would
+        stick out of the pad as a thin sliver."""
         half_top = float(top_width) / 2
         half_base = float(base_width) / 2
         coordinates = [
@@ -715,12 +718,17 @@ class TransmonTaperedInsets(BaseQubit):
         # Create a new Polygon object from the curved coordinates
         trapezoid_with_curved_edges = Polygon(data).buffer(0)
         if overlap > 0:
-            trapezoid_with_curved_edges = draw.union(
-                trapezoid_with_curved_edges,
-                # wider than the base by the fillet radius, to cover the base corners' fillets too
-                draw.box(center_x - half_base - float(rfillet), y_offset - float(overlap),
-                         center_x + half_base + float(rfillet), y_offset),
-            )
+            # wider than the base by the fillet radius, to cover the base corners' fillets too
+            x_min = center_x - half_base - float(rfillet)
+            x_max = center_x + half_base + float(rfillet)
+            if overlap_x_range is not None:
+                x_min = max(x_min, overlap_x_range[0])
+                x_max = min(x_max, overlap_x_range[1])
+            if x_max > x_min:
+                trapezoid_with_curved_edges = draw.union(
+                    trapezoid_with_curved_edges,
+                    draw.box(x_min, y_offset - float(overlap), x_max, y_offset),
+                )
 
         return trapezoid_with_curved_edges
 
@@ -748,9 +756,11 @@ class TransmonTaperedInsets(BaseQubit):
         coupled_pad_width = p.coupled_pad_width
         coupled_pad_gap = p.coupled_pad_gap
         if p.junction_centered is False:
-            taper_x_offset = p.pad_width / 2 - p.taper_width_base / 2 + p.junction_x_offset
+            taper_x_offset = p.pad_width / 2 - 2 * p.taper_width_base / 3 + p.junction_x_offset
         elif p.junction_centered == 'left':
-            taper_x_offset = -p.pad_width / 2 + p.taper_width_base / 2 - p.junction_x_offset
+            taper_x_offset = -p.pad_width / 2 + 2 * p.taper_width_base / 3 - p.junction_x_offset
+        elif p.junction_centered == 'right':
+            taper_x_offset = p.pad_width / 2 - 2 * p.taper_width_base / 3 + p.junction_x_offset
         else:
             taper_x_offset = 0
 
@@ -809,6 +819,8 @@ class TransmonTaperedInsets(BaseQubit):
                 p.taper_fillet_radius,
                 p.pad_width / 2,
                 overlap=taper_overlap,
+                # the pad's straight edge, |x| <= pad_width/2, in this trapezoid's frame (shifted, then rotated 180)
+                overlap_x_range=(taper_x_offset - pad_width / 2, taper_x_offset + pad_width / 2),
             )
             trapezoid_top = draw.translate(trapezoid_top, -taper_x_offset, 0)  # Shift trapezoid left or right based on junction_centered option
             trapezoid_top_rotated = draw.rotate(
@@ -841,6 +853,8 @@ class TransmonTaperedInsets(BaseQubit):
                 rfillet=p.taper_fillet_radius,
                 startx=p.pad_width / 2,
                 overlap=taper_overlap,
+                # the pad's straight edge, |x| <= pad_width/2, in this trapezoid's frame (before it is shifted)
+                overlap_x_range=(-taper_x_offset - pad_width / 2, -taper_x_offset + pad_width / 2),
             )
             trapezoid_bot = draw.translate(trapezoid_bot, taper_x_offset, 0)  # Shift trapezoid left or right based on junction_centered option
             tapers.append(("bot", trapezoid_bot))
@@ -1175,10 +1189,13 @@ class TransmonTaperedInsets(BaseQubit):
             if r_outer > 0:
                 print("Skipping: connector pad rounding not yet implemented for W != 0")
 
-            # Connector CPW wire
+            # Connector CPW wire. The pad's corners are rounded with radius r, and the wire runs
+            # along the pad's edge, so starting it at the pad's end (x=0) would meet only the
+            # rounded corner (a single point of contact). Start it r inside the pad instead, so
+            # its whole end overlaps solid pad metal.
             connector_wire_path = draw.wkt.loads(
                 f"""LINESTRING (\
-                0 {pad_cpw_shift+cpw_width/2}, \
+                {-r} {pad_cpw_shift+cpw_width/2}, \
                 {pc.pad_cpw_extent}                           {pad_cpw_shift+cpw_width/2}, \
                 {(p.pocket_width-p.pad_width)/2-pocket_extent} {pad_cpw_shift+cpw_width/2+pocket_rise}, \
                 {(p.pocket_width-p.pad_width)/2+cpw_extend}    {pad_cpw_shift+cpw_width/2+pocket_rise}\
@@ -1279,6 +1296,28 @@ class TransmonTaperedInsets(BaseQubit):
         Gives total length of resonator segment.
         """
         return QUtilities.calc_points_on_path([0], self.design, component_name=self.name, trace_name=f"{connection_pad}_wire")[-1]
+
+    def get_connection_pad_length_mm(self, connection_pad="readout"):
+        """
+        First-order length (mm) the connection pad adds to a resonator ending on it, on top of
+        get_resonator_length_mm(): the metal path from where the CPW wire joins the pad, across
+        to the pad's centre line, then along it to the pad's farthest end.
+
+            * Side pads (loc_W = +-1): the wire joins at one end of the pad, along its edge, and
+              runs fillet_radius_inner into it (that part is already in the wire length). Length
+              = offset from the wire's centre line to the pad's + (pad_width - fillet_radius_inner).
+            * Centre pads (loc_W = 0): the wire joins the middle of the pad's long edge (a T).
+              Length = pad_height / 2 + pad_width / 2, i.e. one arm.
+
+        The pad is wider than the CPW and sits next to the island, so its capacitance per length
+        differs from the line's: treat the result as a geometric estimate, not a replacement for
+        simulating the resonator.
+        """
+        pc = self.p.connection_pads[connection_pad]
+        if float(pc.loc_W) != 0:
+            wire_y = pc.pad_cpw_shift + pc.cpw_width / 2
+            return abs(pc.pad_height / 2 - wire_y) + (pc.pad_width - pc.fillet_radius_inner)
+        return pc.pad_height / 2 + pc.pad_width / 2
 ###############################################################################################
 class TransmonTapered2(TransmonTaperedInsets):
     """Identical to TransmonTaperedInsets. Only difference is that it includes making a flux

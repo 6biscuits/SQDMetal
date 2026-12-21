@@ -780,30 +780,22 @@ class JunctionDolanPinStretch(QComponent):
         pin1_center = 0.5 * (pin1_coords[0] + pin1_coords[1])
         pin2_center = 0.5 * (pin2_coords[0] + pin2_coords[1])
 
-        # external start/end pin centers
-        start_center = startPt
-        end_center = endPt
-
-        # straight connector centerlines
-        if pin_name_qubit == 'pin_island':
-            if p.dist_x_offset >= 0:
-               connect_start_path = shapely.LineString([tuple(start_center),tuple(pin1_center + half_w)])
-               connect_end_path = shapely.LineString([tuple(end_center),tuple(pin2_center + half_w)])
-            else:
-               connect_start_path = shapely.LineString([tuple(start_center),tuple(pin1_center - half_w)])
-               connect_end_path = shapely.LineString([tuple(end_center),tuple(pin2_center - half_w)])
-        elif pin_name_qubit == 'pin_reservoir':
-            if p.dist_x_offset >= 0:
-               connect_start_path = shapely.LineString([tuple(start_center),tuple(pin1_center + half_w)])
-               connect_end_path = shapely.LineString([tuple(end_center),tuple(pin2_center + half_w)])
-            else:
-               connect_start_path = shapely.LineString([tuple(start_center),tuple(pin1_center - half_w)])
-               connect_end_path = shapely.LineString([tuple(end_center),tuple(pin2_center - half_w)])
-        if pin_name_qubit== 'pin_island' or pin_name_qubit=='pin_reservoir':
+        # The stems end exactly on startPt/endPt, so connectors are only needed when dist_x_offset has moved the
+        # junction off them. Each runs from the external pin to half a stem width inside its stem, measured along
+        # the junction axis, so the flat-capped connector overlaps the stem rather than touching it at a corner.
+        # (Adding the scalar half_w to a 2D point shifted it diagonally, which left a rotated-square mark at
+        # each end.)
+        axis = (endPt - startPt) / np.linalg.norm(endPt - startPt)
+        if p.dist_x_offset != 0 and pin_name_qubit in ('pin_island', 'pin_reservoir'):
+            # the T pad's stem ends at startPt, the fork's at endPt (swapped when reverse=True)
+            start_pin, end_pin = (pin2_center, pin1_center) if p.reverse else (pin1_center, pin2_center)
+            connect_start_path = shapely.LineString([tuple(startPt), tuple(start_pin + axis * half_w)])
+            connect_end_path = shapely.LineString([tuple(endPt), tuple(end_pin - axis * half_w)])
             # rectangular connectors
             connect_start = connect_start_path.buffer(half_w, cap_style=2, join_style=2)
             connect_end = connect_end_path.buffer(half_w, cap_style=2, join_style=2)
-            # robust unions
+            if p.reverse:
+                connect_start, connect_end = connect_end, connect_start
             pad_T = pad_T.union(connect_start)
             pad_Fork = pad_Fork.union(connect_end)
 
